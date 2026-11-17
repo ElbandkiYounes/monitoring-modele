@@ -1,33 +1,46 @@
 package monitoring
 
-import java.util.concurrent.atomic.AtomicLong
-
+import scala.concurrent.Await
 import scala.concurrent.duration.*
 
-import org.apache.pekko.actor.typed.ActorSystem
-import org.apache.pekko.actor.typed.scaladsl.Behaviors
+import org.apache.pekko.actor.typed.{ActorRef, ActorSystem, Behavior}
+import org.apache.pekko.actor.typed.scaladsl.{AskPattern, Behaviors}
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
+import org.apache.pekko.util.Timeout
 
 object Main:
-  private val compteur = AtomicLong(0)
+  private def routes(compteur: ActorRef[Compteur.Commande])(using ActorSystem[?]): Route =
+    given Timeout = 3.seconds
+    import AskPattern.*
 
-  private val routes: Route =
     concat(
       path("health")(get(complete("ok"))),
       path("compteur") {
-        get(complete(compteur.incrementAndGet().toString))
+        get {
+          onSuccess(compteur.ask(Compteur.Incrementer.apply)) { valeur =>
+            complete(valeur.toString)
+          }
+        }
       },
       path("reset") {
         get {
-          compteur.set(0)
-          complete("ok")
+          onSuccess(compteur.ask(Compteur.Reinitialiser.apply)) {
+            complete("ok")
+          }
         }
       }
     )
 
+  private def guardian(): Behavior[Nothing] =
+    Behaviors.setup { ctx =>
+      given ActorSystem[?] = ctx.system
+      val compteur = ctx.spawn(Compteur(), "compteur")
+      Http().newServerAt("0.0.0.0", 8080).bind(routes(compteur))
+      Behaviors.empty
+    }
+
   def main(args: Array[String]): Unit =
-    given ActorSystem[Nothing] = ActorSystem[Nothing](Behaviors.empty, "compteur")
-    Http().newServerAt("0.0.0.0", 8080).bind(routes)
-    scala.concurrent.Await.result(summon[ActorSystem[Nothing]].whenTerminated, Duration.Inf)
+    val system = ActorSystem[Nothing](guardian(), "compteur")
+    Await.result(system.whenTerminated, Duration.Inf)
