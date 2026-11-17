@@ -4,43 +4,53 @@ import scala.concurrent.Await
 import scala.concurrent.duration.*
 
 import org.apache.pekko.actor.typed.{ActorRef, ActorSystem, Behavior}
-import org.apache.pekko.actor.typed.scaladsl.{AskPattern, Behaviors}
+import org.apache.pekko.actor.typed.scaladsl.AskPattern.*
+import org.apache.pekko.actor.typed.scaladsl.Behaviors
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
 import org.apache.pekko.util.Timeout
 
 object Main:
-  private def routes(compteur: ActorRef[Compteur.Commande])(using ActorSystem[?]): Route =
+  private def routes(compteurs: ActorRef[Compteurs.Commande])(using ActorSystem[?]): Route =
     given Timeout = 3.seconds
-    import AskPattern.*
-
     concat(
       path("health")(get(complete("ok"))),
-      path("compteur") {
-        get {
-          onSuccess(compteur.ask(Compteur.Incrementer.apply)) { valeur =>
-            complete(valeur.toString)
+      pathPrefix("compteurs") {
+        concat(
+          pathEndOrSingleSlash {
+            get {
+              onSuccess(compteurs.ask(Compteurs.Lister.apply)) { noms =>
+                complete(noms.mkString("", "\n", if noms.isEmpty then "" else "\n"))
+              }
+            }
+          },
+          path(Segment / "reset") { nom =>
+            get {
+              onSuccess(compteurs.ask(Compteurs.Reinitialiser(nom, _))) { _ =>
+                complete("ok")
+              }
+            }
+          },
+          path(Segment) { nom =>
+            get {
+              onSuccess(compteurs.ask(Compteurs.Incrementer(nom, _))) { valeur =>
+                complete(valeur.toString)
+              }
+            }
           }
-        }
-      },
-      path("reset") {
-        get {
-          onSuccess(compteur.ask(Compteur.Reinitialiser.apply)) {
-            complete("ok")
-          }
-        }
+        )
       }
     )
 
   private def guardian(): Behavior[Nothing] =
     Behaviors.setup { ctx =>
       given ActorSystem[?] = ctx.system
-      val compteur = ctx.spawn(Compteur(), "compteur")
-      Http().newServerAt("0.0.0.0", 8080).bind(routes(compteur))
+      val compteurs = ctx.spawn(Compteurs(), "compteurs")
+      Http().newServerAt("0.0.0.0", 8080).bind(routes(compteurs))
       Behaviors.empty
     }
 
   def main(args: Array[String]): Unit =
-    val system = ActorSystem[Nothing](guardian(), "compteur")
+    val system = ActorSystem[Nothing](guardian(), "compteurs")
     Await.result(system.whenTerminated, Duration.Inf)
